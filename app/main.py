@@ -1,8 +1,18 @@
 import secrets
 import string
 from datetime import datetime,timezone
+from typing import Annotated
 
-from fastapi import FastAPI,HTTPException,Request,status
+from fastapi import (
+    BackgroundTasks,
+    FastAPI,
+    Header,
+    HTTPException,
+    Path,
+    Request,
+    status,
+)
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel,Field
 
 from app.schemas import ClickEvent,ShortenRequest,ShortenResponse
@@ -26,6 +36,17 @@ url_store: dict[str,LinkRecord]={}
 
 def generate_short_code(length: int = SHORT_CODE_LENGTH) -> str:
     return "".join(secrets.choice(ALPHABET) for _ in range(length))
+
+def record_click(code: str, user_agent: str) -> None:
+    record = url_store.get(code)
+    if record is None:
+        return 
+    record.clicks.append(
+        ClickEvent(
+            timestamp=datetime.now(timezone.utc),
+            user_agent=user_agent,
+        )
+    )
 
 @app.get("/health")
 async def health_check() -> dict[str,str]:
@@ -64,4 +85,27 @@ async def shorten_url(payload: ShortenRequest, request: Request) -> ShortenRespo
         short_code=code,
         short_url=f"{base_url}/{code}",
         original_url=payload.url
+    )
+
+@app.get(
+    "/{code}",
+    response_class=RedirectResponse,
+    status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+)
+async def redirect_to_url(
+    code: Annotated[str,Path(description="Short code or custom alias to resolve.")],
+    background_tasks: BackgroundTasks,
+    user_agent: Annotated[str | None, Header()] = None,
+) -> RedirectResponse: 
+    record = url_store.get(code)
+    if record is None:
+       raise HTTPException(
+           status_code=status.HTTP_404_NOT_FOUND,
+           detail=f"Short code '{code}' not found.",
+       )
+
+    background_tasks.add_task(record_click,code,user_agent or "unknown")
+    return RedirectResponse(
+        url=record.original_url,
+        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
     )
