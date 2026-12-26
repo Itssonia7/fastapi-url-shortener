@@ -12,14 +12,15 @@ from fastapi import (
     Request,
     status,
 )
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse,Response 
 from pydantic import BaseModel,Field
 
-from app.schemas import ClickEvent,ShortenRequest,ShortenResponse
+from app.schemas import ClickEvent,ShortenRequest,ShortenResponse,StatsResponse 
 
 ALPHABET = string.ascii_letters + string.digits
 SHORT_CODE_LENGTH=6
 RESERVED_ALIASES={"health","stats","docs","redoc"}
+MAX_RECENT_CLICKS=10
 
 class LinkRecord(BaseModel):
     original_url: str
@@ -88,6 +89,32 @@ async def shorten_url(payload: ShortenRequest, request: Request) -> ShortenRespo
     )
 
 @app.get(
+        "/stats/{code}",
+        response_model=StatsResponse,
+)
+async def get_link_stats(
+    code: Annotated[str,Path(description="Short code or custom alias to inspect.")],
+) -> StatsResponse:
+    record = url_store.get(code)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Short code '{code}' not found.",
+        )
+
+    return StatsResponse.model_validate(
+        {
+            "short_code": code,
+            "original_url": record.original_url,
+            "created_at": record.created_at,
+            "total_clicks": len(record.clicks),
+            "recent_clicks": list(reversed(record.clicks[-MAX_RECENT_CLICKS:])),
+        }
+    )
+
+
+
+@app.get(
     "/{code}",
     response_class=RedirectResponse,
     status_code=status.HTTP_307_TEMPORARY_REDIRECT,
@@ -109,3 +136,18 @@ async def redirect_to_url(
         url=record.original_url,
         status_code=status.HTTP_307_TEMPORARY_REDIRECT,
     )
+
+@app.delete(
+    "/{code}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_link(
+    code: Annotated[str,Path(description="Short code or custom alias to delete.")],
+) -> Response:
+    record=url_store.pop(code,None)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail= f"Short code '{code}' not found.",
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
